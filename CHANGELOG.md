@@ -1,5 +1,97 @@
 # Changelog
 
+## v3.3.0
+
+### New
+
+**Camera tab for the ArduCAM Mega.** Astro 331 Lab 5 previously sent students to Arducam's
+own GUI tool for the imaging payload; the whole lab now runs inside the GCS. Take a
+picture, pick the format, resolution and quality, watch the transfer with a progress bar
+and ETA, and save. Preview mode streams frames for framing and coarse focus.
+
+The viewer is built for what the lab actually measures. Fit, 1:1 and stepped zoom with
+drag-to-pan, because a 2048x1536 resolution chart fitted to an 800px window has thrown
+away most of the pixels being measured, and a two-click ruler that reports the distance
+between points in image pixels - which is how you read off the finest line pair the
+camera still resolves.
+
+**Focus assist.** Every capture is scored by Laplacian variance over a fixed 512x512
+block of native pixels, shown with a session history bar that highlights the best. Task 5
+asks students to rotate the lens and retake until focus stops improving; this turns that
+into a number going up. Readings are only comparable at the same distance, resolution and
+lighting, and the tab says so.
+
+**Capture bookkeeping.** A thumbnail strip of the session's images, a distance field that
+feeds the default filename as the lab requires, and optional auto-save of every capture
+into `captures/`. A saved JPEG is written byte for byte as it arrived from the camera, so
+nothing is re-encoded.
+
+The resolution list comes from the module's own `supportResolution` bitmask, so a 3MP
+camera is never offered a resolution it cannot produce. Camera Info reports the module,
+its limits and the firmware and SDK versions.
+
+TEST MODE synthesises a resolution-chart frame and feeds it through the real codec and
+parser, so the tab - and the whole lab workflow - can be rehearsed without hardware.
+
+**Preview keeps up with a fast link.** The RP2040 Adalogger's Lab 5 firmware now sends
+over native USB with no per-byte delay, and preview frames arrived faster than the tab
+could decode, score, draw and thumbnail every one on the GUI thread, so the picture fell
+further and further behind. Preview now draws only the newest frame, at most about ten a
+second (slower if drawing takes longer), and skips the rest. Preview frames no longer fill
+the capture strip; the last one joins it when preview stops, so it can still be saved, and
+auto-save writes that one frame instead of every frame. The sharpness bars show the live
+preview readings while it runs. Preview always decodes as JPEG, which is what the firmware
+streams, whatever the still format is set to. Frames reach the viewer as raw PPM instead of
+PNG, about four times cheaper, which also speeds up redraws after zooming and panning.
+
+**Delete pictures from the history strip.** Each thumbnail has a small x in its corner that
+removes it at once, and a Clear all button removes the lot after a confirmation. Deleting
+only drops the in-memory copy: files already saved to disk are never touched, so a stray
+click cannot destroy a lab record. If the picture on screen is deleted, the viewer moves to
+the next one along, or empties if none are left; a live preview frame is left alone.
+
+**Stop Preview no longer leaves the tab stuck.** The firmware sends each preview frame a
+few hundred bytes at a time between command checks, so Stop usually lands mid-frame, and
+`stop_preivew()` sends its end marker and "streamoff" reply where the rest of the image
+should have been. The parser trusted the frame's declared length, read the reply as image
+data, and waited forever for the remainder. That left preview "running" and every later
+Take Picture or Start Preview refused with "wait for the current capture to finish".
+While preview runs, the parser now recognises that sequence inside a frame (it cannot
+occur in JPEG data), drops the partial frame and reads the reply. As a backstop, if no
+reply arrives within 3 seconds of Stop, the tab stops anyway and clears the half-read
+frame.
+
+The reader thread no longer sleeps between reads while the link is busy (a read of 512
+bytes or more), and on Windows asks for a 1 MB driver receive buffer instead of the 4 KB
+default. A 115200 board never fills 512 bytes in one 10 ms poll, so it is read exactly as
+before.
+
+**Camera tab notes match the RP2040.** The banner, capture-time estimate, Preview tooltip,
+error messages and README no longer assume a 115200 link. They now say that the RP2040
+Adalogger's native USB ignores the baud rate and takes a couple of seconds or less for a
+full-resolution JPEG, while the ESP32 Thing Plus still needs 115200 and still takes 30-50
+seconds. The "connected at the wrong baud" warning is skipped when the port is a native-USB
+board (Adafruit or Raspberry Pi USB vendor ID). The "Preview resolution" question before a
+preview larger than 640x480 is gone; full-resolution preview runs at about one frame a
+second on the RP2040.
+
+### Notes
+
+No change to the MCU. The same PlatformIO sketch still works with Arducam's GUI tool, so
+Task 2 of the lab handout stands as written. On the ESP32 Thing Plus, at 115200 the
+firmware's UART write adds 12 us per byte, giving about 10 kB/s, so a full-resolution JPEG
+takes 30-50 seconds and preview runs near one frame a second. The README documents an optional firmware patch for
+instructors who want that faster.
+
+The camera parser runs inside the existing receive pump and hands back whatever was not
+camera traffic, so the monitor and the plots keep working during a capture rather than
+being locked out the way a ZMODEM transfer locks them out. This is also a correctness
+matter: a JPEG can contain ZMODEM's receive offer, and image bytes reaching the monitor
+could otherwise start a file transfer in the middle of a capture.
+
+No new dependencies. `numpy` is now listed explicitly in `requirements.txt`, but it was
+already installed as a pyqtgraph dependency.
+
 ## v3.2.0
 
 ### New
