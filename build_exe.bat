@@ -27,6 +27,15 @@ if errorlevel 1 (
 	if errorlevel 1 goto :fail
 )
 
+REM Ensure Pillow exists in the venv. PyInstaller needs it at build time to
+REM shrink splash_screen.png to fit the splash window; the app itself does not use it.
+"%VENV_PYTHON%" -c "import PIL" >nul 2>&1
+if errorlevel 1 (
+	echo Pillow not found in .venv. Installing it now...
+	"%VENV_PYTHON%" -m pip install pillow
+	if errorlevel 1 goto :fail
+)
+
 REM Clean previous builds.
 if exist dist rmdir /s /q dist
 if exist build rmdir /s /q build

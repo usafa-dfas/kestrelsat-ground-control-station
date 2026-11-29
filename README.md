@@ -274,10 +274,12 @@ one is running and resumes afterwards.
 
 ## Building a Windows executable
 
-Locally, `build_exe.bat` runs PyInstaller against the project's `.venv`, or build from
-the spec directly:
+Locally, `build_exe.bat` runs PyInstaller against the project's `.venv`, installing
+PyInstaller and Pillow into it if they are missing, or build from the spec directly.
+Pillow is needed only at build time, to shrink the splash image to fit:
 
 ```bat
+pip install pyinstaller pillow
 pyinstaller KestrelSAT_GCS_v1.spec
 ```
 
