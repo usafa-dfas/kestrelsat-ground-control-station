@@ -26,6 +26,14 @@ monitor says so and the Resend button sends it again. Older firmware that never 
 with signal strength and packet loss that depend on range. Send `1` for its menu, `40,1`
 for a 100-packet burst, or `range,200` to move it 200 m away.
 
+**Link Test tab.** Type the range, click Request Burst, and KestrelSAT sends 100 numbered
+packets. The tab shows the RSSI statistics, a histogram, which packets were lost, and how
+RSSI and loss change with range. Every test point is saved to CSV files in the `linktests`
+folder. If the request is lost on the way up, Retry sends it again.
+
+**Instructor radio controls.** Off by default, in Preferences. They change the transmit
+power of KestrelSAT's XBee over the air and read how strongly it hears the ground.
+
 ### Not available over Remote Connection
 
 The Camera tab and ZMODEM file transfer, which need a USB connection.

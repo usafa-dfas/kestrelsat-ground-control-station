@@ -78,7 +78,7 @@ cam = app.camera
 
 print("\n-- tab and layout --")
 check(cam is not None, "the app owns a CameraTab")
-check(tabs(app) == ["Connection", "Notepad", "Camera", "Plot 1", "  +  "],
+check(tabs(app) == ["Connection", "Notepad", "Camera", "Link Test", "Plot 1", "  +  "],
       "Camera sits left of the plots and '+': %s" % tabs(app))
 slaves = cam.frame.pack_slaves()
 check(slaves and slaves[-1] is cam.viewer,
