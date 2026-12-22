@@ -96,7 +96,7 @@ print("Link monitor")
 clock = Clock()
 link = link_mod.Link(clock)
 link.reset(link_mod.DIRECT)
-check(link.unwrap(b"\x7Eraw") == (b"\x7Eraw", []), "direct link passes bytes through")
+check(link.unwrap(b"\x7Eraw") == ([(b"\x7Eraw", None)], []), "direct link passes bytes through")
 check(link.status()[0] == "", "direct link to old firmware shows no status")
 link.command_sent("3")
 check(link.pending_command is None, "old firmware is never expected to reply")
@@ -153,7 +153,8 @@ def run(range_m, command, seconds, seed=3):
     lines, rssi, notices = [], [], []
     for _ in range(int(seconds / 0.01)):
         clock.now += 0.01
-        data, new = link.unwrap(radio.read(radio.in_waiting))
+        chunks, new = link.unwrap(radio.read(radio.in_waiting))
+        data = b"".join(chunk for chunk, _ in chunks)
         notices += new
         for text in data.decode().splitlines():
             line = link.line_received(text)

@@ -19,7 +19,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import tkinter as tk
-from tkinter import ttk
+from tkinter import font as tkfont, ttk
 from typing import Any, Callable, Dict, List, Optional
 
 from . import themes
@@ -185,6 +185,17 @@ class ThemeManager:
         s.configure("Status.TLabel", background=c["surface"], foreground=c["fg"])
         s.configure("Ok.TLabel", background=c["surface"], foreground=c["ok"])
         s.configure("Error.TLabel", background=c["surface"], foreground=c["error"])
+
+        # Tables. Row height does not follow the font by itself.
+        line = tkfont.nametofont("TkDefaultFont").metrics("linespace")
+        s.configure("Treeview", background=c["field_bg"], foreground=c["fg"],
+                    fieldbackground=c["field_bg"], bordercolor=c["border"],
+                    rowheight=line + 4)
+        s.map("Treeview", background=[("selected", c["select_bg"])],
+              foreground=[("selected", c["select_fg"])])
+        s.configure("Treeview.Heading", background=c["surface_alt"],
+                    foreground=c["fg"], relief="flat")
+        s.map("Treeview.Heading", background=[("active", c["button_hover"])])
 
     # -- option database (applies to widgets created later) -----------------
     def _configure_option_db(self, c: Dict[str, Any]):

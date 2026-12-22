@@ -62,6 +62,7 @@ from .themes import (
 )
 from .plotting import PlotTab
 from .camera import CameraTab
+from .linktest_tab import LinkTestTab
 from . import scaling
 from . import __version__
 from . import zmodem
@@ -240,6 +241,9 @@ class SerialGUI:
         self.downloads_dir = os.path.join(os.getcwd(), "downloads")
         os.makedirs(self.downloads_dir, exist_ok=True)
         
+        # Made when the first link test is saved, so other labs get no empty folder
+        self.linktests_dir = os.path.join(os.getcwd(), "linktests")
+        
         # Setup GUI
         self.setup_gui()
 
@@ -312,6 +316,10 @@ class SerialGUI:
         self.camera = CameraTab(self, self.notebook)
         self.notebook.add(self.camera.frame, text="Camera")
         self.themes.restyle(self.camera.frame)
+
+        self.link_test = LinkTestTab(self, self.notebook)
+        self.notebook.add(self.link_test.frame, text="Link Test")
+        self.themes.restyle(self.link_test.frame)
 
         # Plot tabs, plus the '+' that adds another one. Built last so the
         # plot tabs and '+' sit to the right of the fixed tabs.
@@ -751,6 +759,8 @@ class SerialGUI:
         # surface colour - the viewer wants its own backdrop.
         if getattr(self, "camera", None) is not None:
             self.camera.on_theme(c)
+        if getattr(self, "link_test", None) is not None:
+            self.link_test.draw()
         for plot in self.plots:
             plot.plot_colors = list(c["plot_palette"])
             plot._remap_auto_channel_colors(c)
@@ -1387,13 +1397,16 @@ class SerialGUI:
                 # The camera is USB-only, so over the radio there is nothing for
                 # it to find; the XBee frames come off instead.
                 if self.link.remote:
-                    payload, notices = self.link.unwrap(payload)
+                    chunks, notices = self.link.unwrap(payload)
                     for text, msg_type in notices:
                         self.log_message(text, msg_type)
-                elif self.camera is not None:
-                    payload = self.camera.consume(payload)
-                if payload:
-                    self.display_received_data(payload)
+                    for chunk, rssi_dbm in chunks:
+                        self.display_received_data(chunk, rssi_dbm)
+                else:
+                    if self.camera is not None:
+                        payload = self.camera.consume(payload)
+                    if payload:
+                        self.display_received_data(payload)
             elif kind == 'log':
                 self.log_message(payload[0], payload[1])
             elif kind == 'zmodem':
@@ -1430,6 +1443,7 @@ class SerialGUI:
             for text, msg_type in self.link.tick():
                 self.log_message(text, msg_type)
             self._show_link_status()
+        self.link_test.tick()
         self._link_timer = self.root.after(self.LINK_TICK_MS, self._link_tick)
 
     def _show_link_status(self):
@@ -1681,8 +1695,11 @@ class SerialGUI:
         self.disconnect()
         messagebox.showerror("Connection Lost", "Serial connection was lost")
     
-    def display_received_data(self, data: bytes):
-        """Display received data in the text widget"""
+    def display_received_data(self, data: bytes, rssi_dbm: Optional[int] = None):
+        """Display received data in the text widget.
+
+        rssi_dbm is the signal strength, when the data came over the radio.
+        """
         try:
             if self.hex_display.get():
                 text = ' '.join([f'{byte:02X}' for byte in data])
@@ -1734,6 +1751,8 @@ class SerialGUI:
                         # A $ line that passes its checksum is whole, and so is
                         # anything the radio delivers.
                         packet = self.link.line_received(line)
+                        if packet is not None:
+                            self.link_test.line_received(packet, rssi_dbm)
                         if not self.first_line_received:
                             self.first_line_received = True
                             if packet is None and not self.link.remote:
@@ -2097,6 +2116,7 @@ class SerialGUI:
             'theme': DEFAULT_THEME,
             'ui_scale': 'auto',
             'zmodem_enabled': True,
+            'instructor_radio': False,
             'camera_pix_fmt': 1,        # JPEG
             'camera_mode': 12,          # 2048x1536, what Astro 331 Lab 5 uses
             'camera_quality': 1,        # default
@@ -2198,6 +2218,7 @@ class SerialGUI:
         self._suspend_tab_events = True
         if self.camera is not None:
             self.camera.destroy()
+        self.link_test.destroy()
         for plot in self.plots:
             plot.destroy()
 
@@ -2318,11 +2339,28 @@ class SerialGUI:
                   foreground=themes.CURRENT["fg_muted"]).grid(
                       row=1, column=0, sticky=tk.W, pady=(6, 0))
 
+        radio_frame = ttk.LabelFrame(main_frame, text="Link Test", padding="10")
+        radio_frame.grid(row=4, column=0, sticky=tk.EW, pady=(12, 0))
+        self.instructor_radio_var = tk.BooleanVar(
+            value=bool(self.settings.get('instructor_radio')))
+        radio_check = ttk.Checkbutton(
+            radio_frame, text="Show instructor radio controls",
+            variable=self.instructor_radio_var, command=self.on_instructor_radio_toggled)
+        radio_check.grid(row=0, column=0, sticky=tk.W)
+        ToolTip(radio_check,
+                "Adds controls to the Link Test tab that lower KestrelSAT's transmit "
+                "power over the air, so a weak link can be shown at short range.")
+
 
         self.themes.restyle(dialog)
 
 
         self._prepare_dialog(dialog)
+
+    def on_instructor_radio_toggled(self):
+        show = self.instructor_radio_var.get()
+        self._write_settings({'instructor_radio': show})
+        self.link_test.show_instructor_controls(show)
 
     def reset_settings(self):
         """Reset all settings to defaults"""
@@ -2416,25 +2454,31 @@ This program links PyQt5, which is itself distributed under the GPL v3."""
    • Adjust buffer size and plot width in settings
    • Use 'Pause Plot' to freeze display while collecting data
 
-4. CHANNEL CUSTOMIZATION
+4. LINK TEST
+   • Use Remote Connection. Type the range, then click 'Request Burst'
+   • KestrelSAT sends 100 numbered packets; the tab shows signal
+     strength (RSSI) and which packets were lost
+   • Every test point is saved to CSV files in the linktests folder
+
+5. CHANNEL CUSTOMIZATION
    • Change channel names using the Name field
    • Adjust line thickness (1-10) with spinbox controls
    • Select custom colors with color picker buttons
    • Toggle channel visibility with checkboxes
 
-5. LOGGING
+6. LOGGING
    • Click 'Start Logging' for continuous file logging
    • Monitor file size in real-time
    • Use 'Save Log' for one-time display captures
    • All received data is timestamped and categorized
 
-6. ADVANCED FEATURES
+7. ADVANCED FEATURES
    • Status bar shows connection status and samples/second
    • Automatic first-line filtering ensures clean plot data
    • Buffer management prevents memory overflow
    • Plot legend updates with custom channel names
 
-7. KEYBOARD SHORTCUTS
+8. KEYBOARD SHORTCUTS
    • Ctrl+T  Insert a timestamp into the Notepad. Works from any tab;
              switches to the Notepad so you can see it land.
    • Ctrl+Q  Quit

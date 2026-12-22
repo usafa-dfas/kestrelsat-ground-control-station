@@ -42,3 +42,6 @@ downloads/
 # Camera captures
 captures/
 tests/captures/
+
+# Link Test tab results
+linktests/

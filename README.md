@@ -84,6 +84,29 @@ transfers need a Direct Connection.
 To rehearse without hardware, choose Remote Connection with the `TEST MODE` port, connect,
 and send `1` for the simulated KestrelSAT's menu.
 
+### Link Test
+
+The **Link Test** tab measures the radio link. It needs a Remote Connection.
+
+1. Type the range in meters, and a note if something is special about this point.
+2. Click **Request Burst**. KestrelSAT sends 100 numbered packets in 5 seconds.
+3. Read the results: how many packets arrived, the mean and standard deviation of the
+   RSSI, a histogram, and which packets were lost.
+4. Move to the next range and repeat. The two lower charts show RSSI and loss against range.
+
+If nothing comes back within 2 seconds, the request itself may have been lost. Click
+**Retry** to ask again for the same point. **Stop** ends a burst early without keeping it.
+
+After every point the results are saved to two files in the `linktests` folder:
+`..._summary.csv` has one row per test point and `..._packets.csv` has one row per received
+packet.
+
+In TEST MODE the simulated KestrelSAT moves to whatever range you type.
+
+**Instructor radio controls** (off by default, in Options > Preferences) lower the transmit
+power of KestrelSAT's XBee over the air, so that a weak link can be shown inside a
+classroom. The power returns to 4 when KestrelSAT loses power.
+
 ### Sending Data
 
 1. Type your message in the "Send Data" field

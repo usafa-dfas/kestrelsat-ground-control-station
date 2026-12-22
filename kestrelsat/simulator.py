@@ -36,6 +36,7 @@ CHANNEL = 0x0C
 # Rough outdoor link: +8 dBm transmit power, 40 dB lost in the first metre at
 # 2.4 GHz, then a path-loss exponent a little worse than free space.
 TX_POWER_DBM = 8.0
+POWER_DBM = (-5.0, -1.0, 2.0, 5.0, TX_POWER_DBM)   # rough steps for PL = 0 to 4
 LOSS_AT_1M_DB = 40.0
 PATH_LOSS_EXPONENT = 2.7
 FADING_DB = 3.0
@@ -62,6 +63,7 @@ class SimulatedRadio:
 
     def __init__(self, range_m: float = 10.0, seed=None, clock=time.monotonic):
         self.range_m = range_m
+        self.power = 4                       # KestrelSAT's PL setting
         self._clock = clock
         self._random = random.Random(seed)
         self._lock = threading.Lock()        # written by the GUI, read by the reader
@@ -96,10 +98,10 @@ class SimulatedRadio:
         pass
 
     # -- the radio link ----------------------------------------------------
-    def _rssi(self) -> int:
+    def _rssi(self, power_dbm: float = TX_POWER_DBM) -> int:
         loss = (LOSS_AT_1M_DB
                 + 10 * PATH_LOSS_EXPONENT * math.log10(max(self.range_m, 1.0)))
-        return round(TX_POWER_DBM - loss + self._random.gauss(0, FADING_DB))
+        return round(power_dbm - loss + self._random.gauss(0, FADING_DB))
 
     def _gets_through(self, rssi: int) -> bool:
         chance = 1 / (1 + math.exp(-(rssi - WEAKEST_DBM) / 1.5))
@@ -107,7 +109,7 @@ class SimulatedRadio:
 
     def _downlink(self, text: str):
         """Send one packet of text from KestrelSAT to the ground."""
-        rssi = self._rssi()
+        rssi = self._rssi(POWER_DBM[self.power])
         if self._gets_through(rssi):
             self._to_app += xbee_api.build_frame(
                 bytes([xbee_api.RX_16, 0, 0, min(-rssi, 255), 0]) + text.encode())
@@ -131,6 +133,8 @@ class SimulatedRadio:
             self._to_app += xbee_api.build_frame(
                 bytes([xbee_api.AT_RESPONSE, payload[1]]) + command
                 + (b"\x00" + value if value else b"\x02"))
+        elif frame.frame_type == xbee_api.REMOTE_AT_COMMAND:
+            self._remote_at(payload[1], payload[13:15], payload[15:])
         elif frame.frame_type == xbee_api.TX_16:
             self._to_app += xbee_api.build_frame(
                 bytes([xbee_api.TX_STATUS, payload[1], 0]))
@@ -139,6 +143,20 @@ class SimulatedRadio:
                 self._set_range(text)
             elif self._gets_through(self._rssi()):
                 self._handle_command(text)
+
+    def _remote_at(self, frame_id: int, command: bytes, value: bytes):
+        """KestrelSAT's XBee answers by itself; the microcontroller never knows."""
+        uplink = self._rssi()
+        status, answer = 4, b""              # 4 = no reply came back
+        if self._gets_through(uplink):
+            if command == b"PL" and value and value[0] < len(POWER_DBM):
+                self.power = value[0]
+                status = 0
+            elif command == b"DB":
+                status, answer = 0, bytes([min(-uplink, 255)])
+        self._to_app += xbee_api.build_frame(
+            bytes([xbee_api.REMOTE_AT_RESPONSE, frame_id]) + bytes(10) + command
+            + bytes([status]) + answer)
 
     def _set_range(self, text: str):
         try:
@@ -172,10 +190,12 @@ class SimulatedRadio:
         elif command == "30":
             self._queue = [self._eps_point(now, i) for i in range(50)]
         elif command == "40":
+            args = arg.split(",") + ["", ""]
+            count = int(args[1]) if args[1].isdigit() else 100
             self._queue = [
                 (now + i * BURST_INTERVAL_S, "LT",
-                 {"tp": arg.split(",")[0] or "0", "k": i + 1, "n": 100, "pad": ""})
-                for i in range(100)]
+                 {"tp": args[0] or "0", "k": i + 1, "n": count, "pad": ""})
+                for i in range(count)]
 
     def _eps_point(self, now: float, i: int):
         volts = 6.9 * i / 49

@@ -41,7 +41,10 @@ HEARTBEAT_LOST_S = 10.0
 RADIO_SETTINGS = ("AP", "AO", "ID", "CH")
 GROUND_PROFILE = "KestrelSAT_ground_profile_2014.xpro"
 
+MAX_POWER = 4                    # XBee PL setting: 0 is the weakest, 4 the strongest
+
 Message = Tuple[str, str]        # (text, monitor message type)
+Chunk = Tuple[bytes, Optional[int]]   # (data, RSSI in dBm or None over USB)
 
 
 class Link:
@@ -63,6 +66,10 @@ class Link:
         self.counter.reset()
         self.rssi_dbm: Optional[int] = None
         self.last_line_time: Optional[float] = None
+        self.sat_power: Optional[int] = None           # None until we set it
+        self._requested_power = MAX_POWER
+        self._sat_address = (xbee_api.BROADCAST, False)
+        self._remote_deadline: Optional[float] = None
         self.pending_command: Optional[str] = None     # waiting for its ACK
         self.unanswered_command: Optional[str] = None  # gave up waiting
         self._command_deadline = 0.0
@@ -88,6 +95,20 @@ class Link:
         return b"".join(xbee_api.at_query(name, self._next_frame_id())
                         for name in RADIO_SETTINGS)
 
+    def set_satellite_power(self, level: int) -> bytes:
+        """Frame that sets the transmit power of KestrelSAT's XBee."""
+        self._requested_power = level
+        return self._remote_at("PL", bytes([level]))
+
+    def read_uplink_rssi(self) -> bytes:
+        """Frame that asks KestrelSAT's XBee how strongly it hears us."""
+        return self._remote_at("DB")
+
+    def _remote_at(self, command: str, value: bytes = b"") -> bytes:
+        self._remote_deadline = self._clock() + COMMAND_TIMEOUT_S
+        address, wide = self._sat_address
+        return xbee_api.remote_at(command, value, self._next_frame_id(), address, wide)
+
     def command_sent(self, text: str):
         """Start waiting for an ACK, if this was a command and the firmware
         on the other end is known to send them."""
@@ -99,25 +120,47 @@ class Link:
             self._command_deadline = self._clock() + COMMAND_TIMEOUT_S
 
     # -- incoming ----------------------------------------------------------
-    def unwrap(self, data: bytes) -> Tuple[bytes, List[Message]]:
-        """Split received bytes into (text for the monitor, notices)."""
+    def unwrap(self, data: bytes) -> Tuple[List[Chunk], List[Message]]:
+        """Split received bytes into (text with its signal strength, notices).
+
+        Each radio packet is its own chunk, so its RSSI stays with its text.
+        """
         if not self.remote:
-            return data, []
-        text = bytearray()
+            return [(data, None)], []
+        chunks = []
         notices = []
         for frame in self.decoder.feed(data):
             if isinstance(frame, xbee_api.RxPacket):
                 self.rssi_dbm = frame.rssi_dbm
-                text += frame.data
+                self._sat_address = (frame.source, frame.wide)
+                chunks.append((frame.data, frame.rssi_dbm))
             elif isinstance(frame, xbee_api.TxStatus):
                 if not frame.ok:
                     notices.append((f"The ground XBee could not send: {frame.text}.",
                                     "ERROR"))
             elif isinstance(frame, xbee_api.AtResponse) and frame.status == 0:
                 self._radio[frame.command] = frame.number
+            elif isinstance(frame, xbee_api.RemoteAtResponse):
+                notices += self._remote_reply(frame)
         if self._radio_deadline and all(n in self._radio for n in RADIO_SETTINGS):
             notices += self._radio_report()
-        return bytes(text), notices
+        return chunks, notices
+
+    def _remote_reply(self, reply: xbee_api.RemoteAtResponse) -> List[Message]:
+        if reply.status != 0:
+            if self._remote_deadline is None:
+                return []
+            self._remote_deadline = None
+            return [("KestrelSAT's radio did not accept the setting "
+                     f"(status {reply.status}).", "ERROR")]
+        self._remote_deadline = None
+        if reply.command == "DB":
+            return [(f"KestrelSAT hears this station at {-reply.number} dBm.", "SYSTEM")]
+        if reply.command == "PL":
+            self.sat_power = self._requested_power
+            return [(f"KestrelSAT's radio power is now {self.sat_power}. It returns to "
+                     f"{MAX_POWER} when KestrelSAT loses power.", "SYSTEM")]
+        return []
 
     def line_received(self, text: str) -> Optional[telemetry.Line]:
         """Check one line. Returns the packet, or None for ordinary text."""
@@ -140,6 +183,9 @@ class Link:
         notices = []
         if self._radio_deadline is not None and now >= self._radio_deadline:
             notices += self._radio_report()
+        if self._remote_deadline is not None and now >= self._remote_deadline:
+            self._remote_deadline = None
+            notices.append(("KestrelSAT's radio did not answer.", "ERROR"))
         if self.pending_command is not None and now >= self._command_deadline:
             command, self.pending_command = self.pending_command, None
             self.unanswered_command = command
@@ -188,6 +234,10 @@ class Link:
         parts = [state]
         if self.remote and self.rssi_dbm is not None:
             parts.append(f"RSSI {self.rssi_dbm} dBm")
+        if self.sat_power is not None and self.sat_power < MAX_POWER:
+            parts.append(f"Radio power {self.sat_power} of {MAX_POWER}")
+            if colour == "ok":
+                colour = "warn"
         parts.append(f"{self.counter.good} lines, {self.counter.lost} lost"
                      + (f", {self.counter.bad} damaged" if self.counter.bad else ""))
         return " | ".join(parts), colour

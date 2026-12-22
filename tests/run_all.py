@@ -19,6 +19,7 @@ SUITES = [
     "test_zmodem.py",
     "test_link.py",
     "test_remote.py",
+    "test_linktest.py",
     "test_arducam.py",
     "test_camera.py",
     "test_smoke.py",

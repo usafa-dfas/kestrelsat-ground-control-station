@@ -44,6 +44,8 @@ RX_64 = 0x80
 RX_16 = 0x81
 AT_RESPONSE = 0x88
 TX_STATUS = 0x89
+REMOTE_AT_COMMAND = 0x17
+REMOTE_AT_RESPONSE = 0x97
 
 TX_STATUS_TEXT = {
     0x00: "sent",
@@ -59,6 +61,7 @@ class RxPacket:
     source: int
     rssi_dbm: int
     data: bytes
+    wide: bool = False           # True if source is a 64-bit address
 
 
 @dataclass
@@ -90,13 +93,26 @@ class AtResponse:
 
 
 @dataclass
+class RemoteAtResponse:
+    """Reply to a command sent over the air to another XBee's own settings."""
+    frame_id: int
+    command: str
+    status: int                  # 0 = done, 4 = no reply came back
+    value: bytes
+
+    @property
+    def number(self) -> int:
+        return int.from_bytes(self.value, "big")
+
+
+@dataclass
 class OtherFrame:
     """A valid frame of a type we do not use."""
     frame_type: int
     payload: bytes
 
 
-Frame = Union[RxPacket, TxStatus, AtResponse, OtherFrame]
+Frame = Union[RxPacket, TxStatus, AtResponse, RemoteAtResponse, OtherFrame]
 
 
 def checksum(payload: bytes) -> int:
@@ -122,6 +138,24 @@ def at_query(command: str, frame_id: int = 1) -> bytes:
     return build_frame(bytes([AT_COMMAND, frame_id]) + command.encode("ascii"))
 
 
+def remote_at(command: str, value: bytes = b"", frame_id: int = 1,
+              destination: int = BROADCAST, wide: bool = False) -> bytes:
+    """Frame that reads or sets one setting of another XBee over the air.
+
+    With a value, the setting changes at once, but it is not saved: the other
+    XBee goes back to its profile when it loses power.
+    """
+    # The frame has room for both kinds of address. The unused one is filled
+    # with a code that means "see the other one".
+    if wide:
+        address = destination.to_bytes(8, "big") + b"\xFF\xFE"
+    else:
+        address = b"\xFF" * 8 + destination.to_bytes(2, "big")
+    apply_now = b"\x02"
+    return build_frame(bytes([REMOTE_AT_COMMAND, frame_id]) + address + apply_now
+                       + command.encode("ascii") + value)
+
+
 def parse_payload(payload: bytes) -> Frame:
     """Interpret the payload of a frame whose checksum already matched."""
     kind = payload[0] if payload else 0
@@ -130,12 +164,16 @@ def parse_payload(payload: bytes) -> Frame:
     if address_len and len(payload) >= address_len + 3:
         body = payload[1 + address_len:]
         return RxPacket(int.from_bytes(payload[1:1 + address_len], "big"),
-                        -body[0], bytes(body[2:]))
+                        -body[0], bytes(body[2:]), wide=kind == RX_64)
     if kind == TX_STATUS and len(payload) >= 3:
         return TxStatus(payload[1], payload[2])
     if kind == AT_RESPONSE and len(payload) >= 5:
         return AtResponse(payload[1], payload[2:4].decode("ascii", "replace"),
                           payload[4], bytes(payload[5:]))
+    if kind == REMOTE_AT_RESPONSE and len(payload) >= 15:
+        # type, frame ID, 64-bit address, 16-bit address, command, status, value
+        return RemoteAtResponse(payload[1], payload[12:14].decode("ascii", "replace"),
+                                payload[14], bytes(payload[15:]))
     return OtherFrame(kind, bytes(payload))
 
 
