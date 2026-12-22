@@ -34,6 +34,9 @@ folder. If the request is lost on the way up, Retry sends it again.
 **Instructor radio controls.** Off by default, in Preferences. They change the transmit
 power of KestrelSAT's XBee over the air and read how strongly it hears the ground.
 
+**Data tables.** While logging is on, each kind of `$` line is also saved to its own CSV file
+beside the log, with one column per field plus the PC time, sequence number and RSSI.
+
 ### Not available over Remote Connection
 
 The Camera tab and ZMODEM file transfer, which need a USB connection.

@@ -210,7 +210,7 @@ class LinkTestTab:
             self.table.heading(name, text=heading)
             self.table.column(name, width=px(width), minwidth=px(width),
                               stretch=name not in ("tp", "min", "max"),
-                              anchor=tk.W if name == "note" else tk.E)
+                              anchor=tk.CENTER)
         self.table.pack(side=tk.BOTTOM, fill=tk.X, pady=(px(4), 0))
         self.table.bind("<<TreeviewSelect>>", self._on_select)
 

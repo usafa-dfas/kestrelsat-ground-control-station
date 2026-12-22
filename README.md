@@ -236,6 +236,10 @@ before handing this to a class.
 - "Start Logging" writes everything received to a file continuously, and the header shows
   the current file size
 - "Save Log" captures the current contents of the display in one shot
+- While logging, KestrelSAT's data lines are also saved as CSV tables beside the log: a log
+  called `run1.txt` gets `run1_TP.csv` for test points and `run1_HB.csv` for heartbeats. Each
+  row has the PC time, the sequence number, the RSSI (over the XBee) and every field. A test
+  with different fields starts another table, such as `run1_TP_2.csv`
 - Both default to the `logs/` folder, created next to wherever the app is launched from
 
 ## Configuration Options
