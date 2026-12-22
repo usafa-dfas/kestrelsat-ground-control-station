@@ -1,6 +1,7 @@
 {
   "port": "COM3",
   "baud_rate": 115200,
+  "link_mode": "direct",
   "data_bits": 8,
   "parity": "None",
   "stop_bits": 1.0,

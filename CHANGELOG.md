@@ -1,5 +1,35 @@
 # Changelog
 
+## v4.0.0 (beta, not released)
+
+### New
+
+**Remote Connection (XBee).** The Connection tab now has two link types. Direct
+Connection (USB) works as before. Remote Connection expects a ground XBee in API mode
+(`KestrelSAT_ground_profile_2014.xpro`, 115200 baud), wraps what you send in XBee frames,
+and unwraps what arrives. Every packet comes with its own signal strength. On connecting,
+the app reads the ground XBee's settings and says so if the wrong profile is loaded.
+
+**KestrelSAT `$` lines.** Both link types understand the numbered, checksummed lines
+described in `05b_lab-code/PROTOCOL.md` in the course repository. Test points (`$TP`) go to
+the plots by name. Plain `name:value` lines still work as before.
+
+**Link status.** The status bar shows whether KestrelSAT is alive, the last signal
+strength, and how many lines arrived, were lost, or were damaged. Heartbeats are hidden
+from the monitor unless "Show heartbeats" is on; they are always written to the log file.
+
+**Command check.** When KestrelSAT does not reply to a numbered command within 2 s, the
+monitor says so and the Resend button sends it again. Older firmware that never sends
+`$` lines is left alone.
+
+**Remote TEST MODE.** TEST MODE with Remote Connection simulates KestrelSAT and both radios,
+with signal strength and packet loss that depend on range. Send `1` for its menu, `40,1`
+for a 100-packet burst, or `range,200` to move it 200 m away.
+
+### Not available over Remote Connection
+
+The Camera tab and ZMODEM file transfer, which need a USB connection.
+
 ## v3.3.0
 
 ### New
