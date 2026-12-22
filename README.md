@@ -69,6 +69,21 @@ python check_ports.py
    bits, parity, and stop bits.
 3. **Connect**: Click "Connect". Leave "Clear on Connect" enabled for a clean start.
 
+### Direct or Remote Connection
+
+- **Direct Connection (USB)**: the cable goes to KestrelSAT's microcontroller.
+- **Remote Connection (XBee)**: the cable goes to the ground XBee, which must have
+  `KestrelSAT_ground_profile_2014.xpro` loaded. KestrelSAT's own XBee needs
+  `KestrelSAT_sat_profile_2014.xpro`, with the same PAN ID and channel.
+
+The monitor, plots and logging work the same on both. The status bar shows KestrelSAT's
+heartbeat and counts lost lines; over the XBee it also shows signal strength (RSSI). If a
+numbered command gets no reply within 2 seconds, click **Resend**. The camera and ZMODEM
+transfers need a Direct Connection.
+
+To rehearse without hardware, choose Remote Connection with the `TEST MODE` port, connect,
+and send `1` for the simulated KestrelSAT's menu.
+
 ### Sending Data
 
 1. Type your message in the "Send Data" field

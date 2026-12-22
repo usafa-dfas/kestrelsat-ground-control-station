@@ -378,6 +378,9 @@ class CameraTab:
             text = ("Not connected. Open the Connection tab, pick the MCU's port "
                     "and connect. Any baud rate works on the RP2040 Adalogger; "
                     f"the ESP32 Thing Plus needs {CAMERA_BAUD}.")
+        elif app.link.remote:
+            text = ("The camera works only over Direct Connection (USB). Images "
+                    "are too large to send through the XBee.")
         elif app.test_mode:
             text = ("TEST MODE: captures are generated locally so the tab can be "
                     "used without hardware.")
@@ -419,6 +422,10 @@ class CameraTab:
         self.parser.reset()
         self._reset_transfer()
         self.update_banner()
+        if self.app.link.remote:
+            self._set_controls_enabled(False)
+            self.status_var.set("Not available over Remote Connection.")
+            return
         self._set_controls_enabled(True)
         self.status_var.set("Ready.")
         if not self.app.test_mode:

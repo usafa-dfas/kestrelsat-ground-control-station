@@ -65,6 +65,8 @@ from .camera import CameraTab
 from . import scaling
 from . import __version__
 from . import zmodem
+from . import link as link_mod
+from .simulator import SimulatedRadio
 from .theming import ThemeManager
 from .widgets import ScrollableFrame, ToolTip
 
@@ -94,6 +96,10 @@ class SerialGUI:
     # Driver receive buffer to ask for. Windows defaults to 4 KB, which a fast
     # USB link fills between two reads.
     RX_DRIVER_BUFFER = 1 << 20
+    # How often the link's timeouts and status text are checked.
+    LINK_TICK_MS = 250
+    # Speed both XCTU profiles set on the radios.
+    XBEE_BAUD = 115200
     # Legend placement, negative offset anchors it to the top right.
     LEGEND_OFFSET = (-70, 30)
 
@@ -148,6 +154,8 @@ class SerialGUI:
         self._filesize_timer = None
         self._plot_timer = None
         self._rx_timer = None
+        self._link_timer = None
+        self.link = link_mod.Link()
 
         # Reader -> GUI transport (see _post_rx / _pump_rx)
         self._rx_queue = queue.Queue(maxsize=self.RX_QUEUE_MAX)
@@ -256,6 +264,9 @@ class SerialGUI:
 
         # Start draining the reader queue
         self._pump_rx()
+
+        # Watch the link: heartbeat age, unanswered commands
+        self._link_tick()
 
         # Bind window close event
         self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
@@ -392,6 +403,11 @@ class SerialGUI:
         # Right side - samples per second
         self.sps_label = ttk.Label(self.status_bar, text="(0 SPS)")
         self.sps_label.pack(side=tk.RIGHT, padx=5, pady=2)
+
+        # Link to KestrelSAT: heartbeat, signal strength, lost lines. Empty
+        # until there is something to report.
+        self.link_label = ttk.Label(self.status_bar, text="")
+        self.link_label.pack(side=tk.RIGHT, padx=5, pady=2)
     
     def update_sps_display(self):
         """Update the samples per second display"""
@@ -741,6 +757,7 @@ class SerialGUI:
             for channel_name in plot.channels:
                 plot.update_color_button_appearance(channel_name)
         self.update_status_indicator(self.is_connected)
+        self._show_link_status()
         self._refresh_log_status_color()
         for plot in self.plots:
             plot._apply_pyqtgraph_theme(c)
@@ -930,6 +947,27 @@ class SerialGUI:
         self.connect_btn = ttk.Button(conn_frame, text="Connect", command=self.toggle_connection)
         self.connect_btn.grid(row=0, column=5, rowspan=2, padx=(15, 0), sticky=tk.NS)
         
+        # Link type: straight to the board over USB, or through the ground XBee
+        link_row = ttk.Frame(conn_frame)
+        link_row.grid(row=2, column=0, columnspan=6, sticky=tk.W, pady=(10, 0))
+        ttk.Label(link_row, text="Link:").pack(side=tk.LEFT, padx=(0, 5))
+        self.link_mode_var = tk.StringVar(
+            value=link_mod.REMOTE if self.settings.get('link_mode') == link_mod.REMOTE
+            else link_mod.DIRECT)
+        self.link_buttons = []
+        for text, value, tip in (
+                ("Direct Connection (USB)", link_mod.DIRECT,
+                 "The USB cable goes to KestrelSAT's microcontroller"),
+                ("Remote Connection (XBee)", link_mod.REMOTE,
+                 "The USB cable goes to the ground XBee, which must have the "
+                 "KestrelSAT ground profile loaded (115200 baud)")):
+            button = ttk.Radiobutton(link_row, text=text, value=value,
+                                     variable=self.link_mode_var,
+                                     command=self.on_link_mode_selected)
+            button.pack(side=tk.LEFT, padx=(0, 10))
+            ToolTip(button, tip)
+            self.link_buttons.append(button)
+
         # Initialize variables for serial settings (moved from inline to here)
         self.databits_var = tk.StringVar(value=str(self.settings.get('data_bits', 8)))
         self.parity_var = tk.StringVar(value=self.settings.get('parity', 'None'))
@@ -966,6 +1004,11 @@ class SerialGUI:
         self.send_btn = ttk.Button(input_frame, text="Send", command=self.send_data, state=tk.DISABLED)
         self.send_btn.pack(side=tk.RIGHT)
 
+        self.resend_btn = ttk.Button(input_frame, text="Resend", command=self.resend_command,
+                                     state=tk.DISABLED)
+        self.resend_btn.pack(side=tk.RIGHT, padx=(0, 5))
+        ToolTip(self.resend_btn, "Send the last command again when KestrelSAT did not reply")
+
         # Send options
         options_frame = ttk.Frame(send_frame)
         options_frame.pack(fill=tk.X, pady=(5, 0))
@@ -980,6 +1023,13 @@ class SerialGUI:
         show_echo_check = ttk.Checkbutton(options_frame, text="Show echo", variable=self.show_echo)
         show_echo_check.pack(side=tk.LEFT, padx=(10, 0))
         ToolTip(show_echo_check, "Show data you send in the Serial Monitor display")
+
+        self.show_heartbeats = tk.BooleanVar(value=False)
+        heartbeat_check = ttk.Checkbutton(options_frame, text="Show heartbeats",
+                                          variable=self.show_heartbeats)
+        heartbeat_check.pack(side=tk.LEFT, padx=(10, 0))
+        ToolTip(heartbeat_check, "Show KestrelSAT's once-a-second $HB lines. The status bar "
+                                 "and the log file always use them")
 
         self.hex_display = tk.BooleanVar(value=False)
         ttk.Checkbutton(options_frame, text="Hex display", variable=self.hex_display).pack(side=tk.RIGHT)
@@ -1095,8 +1145,14 @@ class SerialGUI:
                 messagebox.showerror("Error", "Please select a port")
                 return
             
-            # Check for test mode
-            if port == "TEST MODE":
+            mode = self.link_mode_var.get()
+            remote = mode == link_mod.REMOTE
+
+            # Check for test mode. Remote TEST MODE goes down the normal path
+            # below instead, with a simulated radio in place of the port.
+            if port == "TEST MODE" and not remote:
+                self.link.reset(mode)
+                self._set_link_controls(tk.DISABLED)
                 # Clear data if option is enabled
                 if self.clear_on_connect.get():
                     self.clear_display()
@@ -1135,14 +1191,17 @@ class SerialGUI:
             parity = self.get_parity()
             stop_bits = self.get_stopbits()
             
-            self.serial_connection = serial.Serial(
-                port=port,
-                baudrate=baud_rate,
-                bytesize=data_bits,
-                parity=parity,
-                stopbits=stop_bits,
-                timeout=0.1
-            )
+            if port == "TEST MODE":
+                self.serial_connection = SimulatedRadio()
+            else:
+                self.serial_connection = serial.Serial(
+                    port=port,
+                    baudrate=baud_rate,
+                    bytesize=data_bits,
+                    parity=parity,
+                    stopbits=stop_bits,
+                    timeout=0.1
+                )
             # Windows only (pyserial has no such call elsewhere): a bigger
             # driver buffer so a fast USB board is not throttled between
             # reads. Best effort - the driver may round or ignore it.
@@ -1160,10 +1219,17 @@ class SerialGUI:
                     plot.clear_plot_data()
             
             self.test_mode = False
+            self.link.reset(mode)
+            self._set_link_controls(tk.DISABLED)
             self.is_connected = True
             self.connect_btn.config(text="Disconnect")
             self.send_btn.config(state=tk.NORMAL)
-            self.status_var.set(f"Connected to {port} at {baud_rate} baud")
+            if port == "TEST MODE":
+                self.status_var.set("Connected to TEST MODE - Simulated XBee")
+            elif remote:
+                self.status_var.set(f"Connected to ground XBee on {port} at {baud_rate} baud")
+            else:
+                self.status_var.set(f"Connected to {port} at {baud_rate} baud")
             self.update_status_indicator(True)
             
             # Restart sample numbering on every plot
@@ -1183,6 +1249,8 @@ class SerialGUI:
             self.save_current_settings()
             
             self.log_message(f"Connected to {port}", "SYSTEM")
+            if remote:
+                self._write_port(self.link.radio_check())
             if self.camera is not None:
                 self.camera.on_connect()
             
@@ -1231,6 +1299,9 @@ class SerialGUI:
 
         self.connect_btn.config(text="Connect")
         self.send_btn.config(state=tk.DISABLED)
+        self.link.reset(self.link_mode_var.get())
+        self._set_link_controls(tk.NORMAL)
+        self._show_link_status()
         self.status_var.set("Disconnected")
         self.update_status_indicator(False)
         
@@ -1313,7 +1384,13 @@ class SerialGUI:
                 # into the log instead - both branches are lossy. Worse, a
                 # JPEG can contain ZMODEM's receive offer, so letting image
                 # bytes reach the monitor risks seizing the port mid-capture.
-                if self.camera is not None:
+                # The camera is USB-only, so over the radio there is nothing for
+                # it to find; the XBee frames come off instead.
+                if self.link.remote:
+                    payload, notices = self.link.unwrap(payload)
+                    for text, msg_type in notices:
+                        self.log_message(text, msg_type)
+                elif self.camera is not None:
                     payload = self.camera.consume(payload)
                 if payload:
                     self.display_received_data(payload)
@@ -1333,6 +1410,40 @@ class SerialGUI:
 
         self._rx_timer = self.root.after(self.RX_PUMP_INTERVAL_MS, self._pump_rx)
     
+    # ------------------------------------------------------------------
+    # Link to KestrelSAT
+    # ------------------------------------------------------------------
+    def on_link_mode_selected(self):
+        """Both XCTU profiles set the radios to 115200, so choose it too."""
+        if self.link_mode_var.get() == link_mod.REMOTE:
+            self.baud_var.set(str(self.XBEE_BAUD))
+
+    def _set_link_controls(self, state):
+        """The link type cannot change while connected."""
+        for button in self.link_buttons:
+            button.config(state=state)
+
+    def _link_tick(self):
+        if self._closing:
+            return
+        if self.is_connected:
+            for text, msg_type in self.link.tick():
+                self.log_message(text, msg_type)
+            self._show_link_status()
+        self._link_timer = self.root.after(self.LINK_TICK_MS, self._link_tick)
+
+    def _show_link_status(self):
+        text, colour = self.link.status() if self.is_connected else ("", "fg_muted")
+        self.link_label.config(text=text, foreground=themes.CURRENT[colour])
+        self.resend_btn.config(
+            state=tk.NORMAL if self.link.unanswered_command else tk.DISABLED)
+
+    def resend_command(self):
+        """Send the unanswered command again."""
+        command = self.link.unanswered_command
+        if command:
+            self._send_text(command)
+
     # ------------------------------------------------------------------
     # ZMODEM file transfer
     # ------------------------------------------------------------------
@@ -1380,6 +1491,11 @@ class SerialGUI:
                 "TEST MODE",
                 "TEST MODE simulates telemetry and has no real serial port, "
                 "so files cannot be transferred.")
+            return False
+        if self.link.remote:
+            messagebox.showinfo(
+                "Direct Connection only",
+                "ZMODEM file transfer needs a Direct Connection (USB) to the board.")
             return False
         if self.camera is not None and self.camera.busy:
             messagebox.showinfo(
@@ -1581,7 +1697,8 @@ class SerialGUI:
                 # A sender running sz announces itself with a ZRQINIT header.
                 # Spotting it here is what makes a download start by itself,
                 # and is the behaviour the Preferences toggle governs.
-                if self.zmodem_enabled and not self._transfer_active.is_set():
+                if (self.zmodem_enabled and not self.link.remote
+                        and not self._transfer_active.is_set()):
                     offer = self.serial_buffer.find(
                         zmodem.RECEIVE_OFFER.decode("latin-1"))
                     if offer >= 0:
@@ -1614,8 +1731,17 @@ class SerialGUI:
                         # The first line after connecting is usually a partial
                         # fragment left in the device's buffer, so drop it
                         # rather than parsing it and clearing up afterwards.
+                        # A $ line that passes its checksum is whole, and so is
+                        # anything the radio delivers.
+                        packet = self.link.line_received(line)
                         if not self.first_line_received:
                             self.first_line_received = True
+                            if packet is None and not self.link.remote:
+                                continue
+
+                        if (packet is not None and packet.type == "HB"
+                                and not self.show_heartbeats.get()):
+                            self._log_to_file((line,), "RECEIVED")
                             continue
 
                         lines.append(line)
@@ -1624,9 +1750,16 @@ class SerialGUI:
                         self.samples_received += 1
 
                         # Each plot parses the line itself, with its
-                        # own delimiter and channel set.
+                        # own delimiter and channel set. Of the $ lines, only
+                        # test points are plotted, and by name whatever the
+                        # delimiter is set to.
                         for plot in self.plots:
-                            plot.parse_plot_data(line)
+                            if packet is None:
+                                if not line.startswith("$"):
+                                    plot.parse_plot_data(line)
+                            elif packet.type == "TP":
+                                plot.parse_plot_data(plot.delimiter.join(
+                                    f"{k}:{v}" for k, v in packet.fields.items()))
 
                 # One widget update for the whole chunk. Per line this used to
                 # cost two config() calls, an insert, a scrollbar callback and
@@ -1644,7 +1777,8 @@ class SerialGUI:
         endings, neither of which a binary command frame survives. Callers get
         True only if the bytes actually went out.
         """
-        if not self.is_connected or self.test_mode or self.serial_connection is None:
+        if (not self.is_connected or self.test_mode or self.link.remote
+                or self.serial_connection is None):
             return False
         if self._transfer_active.is_set():
             # A ZMODEM transfer owns the port; interleaving would corrupt both.
@@ -1667,9 +1801,16 @@ class SerialGUI:
             messagebox.showerror("Error", "Not connected to any port")
             return
         
+        self._send_text(self.send_entry.get(), clear_entry=True)
+
+    def _write_port(self, data: bytes):
+        with self._write_lock:
+            self.serial_connection.write(data)
+
+    def _send_text(self, data: str, clear_entry: bool = False):
+        """Send one line of text, wrapped for the radio if it needs to be."""
+        command = data
         try:
-            data = self.send_entry.get()
-            
             if self.add_carriage_return.get():
                 data += '\r'
             if self.add_newline.get():
@@ -1689,14 +1830,17 @@ class SerialGUI:
             else:
                 # Real serial communication
                 if self.serial_connection is not None:
-                    self.serial_connection.write(data.encode('utf-8'))
+                    self._write_port(self.link.wrap(data.encode('utf-8')))
+                    self.link.command_sent(command)
                     if self.show_echo.get():
                         self.log_message(data.rstrip('\r\n'), "SENT")
                 else:
                     messagebox.showerror("Error", "Serial connection is not available")
             
             # Clear the input field
-            self.send_entry.delete(0, tk.END)
+            if clear_entry:
+                self.send_entry.delete(0, tk.END)
+            self._show_link_status()
             
         except serial.SerialException as e:
             messagebox.showerror("Send Error", f"Failed to send data: {str(e)}")
@@ -1765,7 +1909,10 @@ class SerialGUI:
             self.received_text.see(tk.END)
         self.received_text.config(state=tk.DISABLED)
 
-        # Write to log file if logging is active (with type prefix for file)
+        self._log_to_file(messages, msg_type, timestamp_str)
+
+    def _log_to_file(self, messages, msg_type: str = "", timestamp_str: str = ""):
+        """Write to the log file if logging is active, with a type prefix."""
         if self.logging_active and self.log_file_handle:
             prefix = f"{msg_type}: " if msg_type else ""
             try:
@@ -1943,6 +2090,7 @@ class SerialGUI:
         default_settings = {
             'port': '',
             'baud_rate': 9600,
+            'link_mode': link_mod.DIRECT,
             'data_bits': 8,
             'parity': 'None',
             'stop_bits': 1,
@@ -1997,6 +2145,7 @@ class SerialGUI:
             self._write_settings({
                 'port': self.port_var.get(),
                 'baud_rate': int(self.baud_var.get()),
+                'link_mode': self.link_mode_var.get(),
                 'data_bits': int(self.databits_var.get()),
                 'parity': self.parity_var.get(),
                 'stop_bits': float(self.stopbits_var.get())
@@ -2020,7 +2169,8 @@ class SerialGUI:
         # below both call log_message(), and handle_connection_error() can pop
         # a modal dialog - all of which run a nested event loop in which these
         # would otherwise keep firing against half-torn-down state.
-        for attr in ('_sps_timer', '_filesize_timer', '_plot_timer', '_rx_timer'):
+        for attr in ('_sps_timer', '_filesize_timer', '_plot_timer', '_rx_timer',
+                     '_link_timer'):
             timer_id = getattr(self, attr, None)
             if timer_id is not None:
                 try:
@@ -2249,6 +2399,8 @@ This program links PyQt5, which is itself distributed under the GPL v3."""
    • Select port from dropdown or use 'TEST MODE' for simulation
    • Configure baud rate and advanced serial parameters
    • Enable 'Clear on Connect' for fresh start (recommended)
+   • Choose the link: Direct Connection (USB cable to KestrelSAT) or
+     Remote Connection (USB cable to the ground XBee)
    • Click 'Connect' to establish connection
 
 2. DATA COMMUNICATION
