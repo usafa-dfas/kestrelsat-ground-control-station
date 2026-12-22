@@ -28,10 +28,10 @@ from .simulator import SimulatedRadio
 from .widgets import ScrollableFrame, ToolTip
 
 # (name, heading, smallest width). The columns grow to fill the table.
-COLUMNS = (("tp", "Point", 34), ("range", "Range (m)", 52), ("note", "Note", 56),
+COLUMNS = (("tp", "Point", 46), ("range", "Range (m)", 52), ("note", "Note", 56),
            ("received", "Received", 52), ("loss", "Loss (%)", 48),
            ("mean", "Mean (dBm)", 60), ("std", "Std dev (dB)", 62),
-           ("min", "Min", 34), ("max", "Max", 34))
+           ("min", "Min", 40), ("max", "Max", 40))
 
 
 def nice_ticks(low, high, count=5):
