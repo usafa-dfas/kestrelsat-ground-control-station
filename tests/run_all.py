@@ -20,6 +20,7 @@ SUITES = [
     "test_link.py",
     "test_remote.py",
     "test_linktest.py",
+    "test_datalog.py",
     "test_arducam.py",
     "test_camera.py",
     "test_smoke.py",

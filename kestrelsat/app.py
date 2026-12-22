@@ -67,6 +67,7 @@ from . import scaling
 from . import __version__
 from . import zmodem
 from . import link as link_mod
+from .datalog import DataLog
 from .simulator import SimulatedRadio
 from .theming import ThemeManager
 from .widgets import ScrollableFrame, ToolTip
@@ -202,6 +203,7 @@ class SerialGUI:
         self.logging_active = False
         self.log_file_path = None
         self.log_file_handle = None
+        self.data_log: Optional[DataLog] = None     # CSV files of $ lines, while logging
 
         # Notepad functionality
         self.notes_dirty = False
@@ -1753,6 +1755,7 @@ class SerialGUI:
                         packet = self.link.line_received(line)
                         if packet is not None:
                             self.link_test.line_received(packet, rssi_dbm)
+                            self._save_data_line(packet, rssi_dbm)
                         if not self.first_line_received:
                             self.first_line_received = True
                             if packet is None and not self.link.remote:
@@ -2023,6 +2026,7 @@ class SerialGUI:
                 self._log_error_reported = False
                 self.log_file_path = filename
                 self.logging_active = True
+                self.data_log = DataLog(filename)
                 
                 # Update UI
                 self.logging_btn.config(text="Stop Logging")
@@ -2038,12 +2042,23 @@ class SerialGUI:
             except Exception as e:
                 messagebox.showerror("Error", f"Failed to start logging: {str(e)}")
     
+    def _save_data_line(self, packet, rssi_dbm):
+        """Add a $ line to its CSV file, if logging is on."""
+        if self.data_log is None:
+            return
+        try:
+            self.data_log.write(packet, rssi_dbm)
+            self._log_dirty = True
+        except (OSError, ValueError) as e:
+            self._report_log_write_error(e)
+
     def stop_logging(self):
         """Stop continuous logging"""
         # Deliberately not "and self.log_file_handle": if the handle were
         # missing while logging_active was set, the finally below would be
         # skipped and the UI would stay stuck on "Stop Logging" forever.
         if self.logging_active:
+            self._close_data_log()
             try:
                 if self.log_file_handle:
                     # Write footer to log file
@@ -2068,6 +2083,18 @@ class SerialGUI:
                 self.log_status_var.set("Not logging")
                 self._refresh_log_status_color()
     
+    def _close_data_log(self):
+        data_log, self.data_log = self.data_log, None
+        if data_log is None:
+            return
+        try:
+            data_log.close()
+        except OSError as e:
+            self._report_log_write_error(e)
+        if data_log.paths:
+            self.log_message("Data tables saved: " + ", ".join(
+                os.path.basename(p) for p in data_log.paths), "SYSTEM")
+
     def update_file_size_display(self):
         """Flush the log and refresh the file size readout, once a second"""
         # Batched counterpart to the per-line flush that log_lines() no longer
@@ -2076,6 +2103,8 @@ class SerialGUI:
             self._log_dirty = False
             try:
                 self.log_file_handle.flush()
+                if self.data_log is not None:
+                    self.data_log.flush()
             except Exception as e:
                 self._report_log_write_error(e)
 
